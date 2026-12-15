@@ -332,9 +332,6 @@ func renderCard(name string, faces []face, footer string) string {
 		if ff.Defense != "" {
 			lines = append(lines, "Defense: "+ff.Defense)
 		}
-		if len(ff.Keywords) > 0 {
-			lines = append(lines, "Keywords: "+strings.Join(ff.Keywords, ", "))
-		}
 		lines = append(lines, "Oracle text:", orDefault(ff.Text, "(no rules text)"))
 	}
 
