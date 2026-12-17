@@ -8,7 +8,9 @@
 //	names.txt                  "<name><TAB><slug>" for every page
 //	cards.json.gz              slimmed data for scripts
 //	meta.json                  build date, MTGJSON version, build counts
-//	index.html                 landing page
+//	index.html                 landing page with the usage notes
+//	llms.txt                   the same usage notes as plain text
+//	<anything in ./static>     copied to the site root as-is (guide.txt lives there)
 //
 // Page rules
 //
@@ -50,8 +52,39 @@ const (
 	sourceURL = "https://mtgjson.com/api/v5/AtomicCards.json.gz"
 	userAgent = "commander-card-site/0.1 (GitHub Actions static build)"
 	outDir    = "site"
+	staticDir = "static"
 	wubrg     = "WUBRG"
 )
+
+// usageNotes is the "how to use this site" text. It is written as plain
+// documentation and appears on the landing page and in llms.txt.
+var usageNotes = []string{
+	"Each card has exactly one page at cards/<slug>.txt. Build the slug from the card name: " +
+		"lowercase it, drop accents and apostrophes, and turn every other run of non-alphanumeric " +
+		"characters into one hyphen. \"Y'shtola, Night's Blessed\" becomes yshtola-nights-blessed, " +
+		"and \"Wear // Tear\" or \"Wear/Tear\" becomes wear-tear.",
+	"If that page is missing, look the name up in names.txt (name, tab, slug). A face name has its " +
+		"own page unless another card owns that slug. The few names that would share a slug are " +
+		"listed under renamed_slugs in meta.json.",
+	"A card page gives the name, layout, color identity, Commander legality, Game Changer status " +
+		"and whether the card can be a commander, then the mana cost, mana value, type and Oracle " +
+		"text of each face.",
+	"Rulings are kept apart. When a card page has a \"Rulings:\" line, they are at " +
+		"cards/<slug>.rulings.txt.",
+	"game-changers.txt is the current Commander Game Changers list. It does not give each card's " +
+		"category, and this site does not hold the bracket rules. Read the current Wizards of the " +
+		"Coast Commander brackets article for those.",
+	"meta.json gives the build time and the MTGJSON version. Say which data date you relied on. " +
+		"A card that is missing here may be newer than the data.",
+	"Card text is exact only when a page is read as raw text, for example in a browser, by a " +
+		"script, or by a tool that returns the page unchanged. A tool that summarises pages can " +
+		"reword rules text. Treat summarised text as unverified, and confirm the exact wording of " +
+		"any card that a conclusion depends on.",
+	"cards.json.gz holds the same data for scripts: one gzipped JSON array with one entry per " +
+		"card, giving its name, slug, legality, Game Changer flag and faces.",
+}
+
+const guideNote = "guide.txt describes a method for reviewing or building a Commander deck with this data."
 
 // Chosen to exercise awkward names: apostrophes, commas, accents,
 // split / adventure / transform / modal cards, a banned card, Game Changers.
@@ -160,6 +193,7 @@ type buildInfo struct {
 	SkippedReversible int               `json:"skipped_reversible"`
 	RenamedSlugs      map[string]string `json:"renamed_slugs"`
 	SharedFacePages   []string          `json:"shared_face_pages"`
+	StaticFiles       []string          `json:"static_files"`
 	MTGJSONVersion    string            `json:"mtgjson_version"`
 	MTGJSONDate       string            `json:"mtgjson_date"`
 	Source            string            `json:"source"`
@@ -460,6 +494,30 @@ func fail(err error) {
 	os.Exit(1)
 }
 
+// copyStatic copies every file in ./static to the site root. Files the build
+// generates itself are written afterwards, so they always win on a name clash.
+func copyStatic() []string {
+	copied := []string{}
+	entries, err := os.ReadDir(staticDir)
+	if err != nil {
+		fmt.Println("NOTE: no static/ folder found, so no extra pages were copied")
+		return copied
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(staticDir, e.Name()))
+		if err != nil {
+			fail(err)
+		}
+		write(e.Name(), string(data))
+		copied = append(copied, e.Name())
+	}
+	sort.Strings(copied)
+	return copied
+}
+
 type sharedFace struct {
 	faceNames map[string]bool
 	cards     []string
@@ -583,6 +641,7 @@ func main() {
 	if err := os.MkdirAll(filepath.Join(outDir, "cards"), 0o755); err != nil {
 		fail(err)
 	}
+	staticFiles := copyStatic()
 	cardText := map[string]string{}
 	nameSet := map[[2]string]bool{}
 	var slimCards []slimCard
@@ -700,6 +759,7 @@ func main() {
 		SkippedReversible: skippedReversible,
 		RenamedSlugs:      renamed,
 		SharedFacePages:   sharedFacePages,
+		StaticFiles:       staticFiles,
 		MTGJSONVersion:    raw.Meta.Version,
 		MTGJSONDate:       raw.Meta.Date,
 		Source:            sourceURL,
@@ -708,36 +768,54 @@ func main() {
 	infoJSON, _ := json.MarshalIndent(info, "", "  ")
 	write("meta.json", string(infoJSON)+"\n")
 
-	links := ""
+	notes := append([]string(nil), usageNotes...)
+	hasGuide := false
+	for _, name := range staticFiles {
+		hasGuide = hasGuide || name == "guide.txt"
+	}
+	if hasGuide {
+		notes = append(notes, guideNote)
+	}
+	intro := fmt.Sprintf("Static Commander card data for deck reviews. Mode: %s. Cards: %d. Built %s from MTGJSON %s.",
+		info.Mode, info.Cards, info.BuiltAt, info.MTGJSONVersion)
+	files := append([]string{"game-changers.txt", "names.txt", "meta.json", "cards.json.gz", "llms.txt"}, staticFiles...)
+
+	var tb strings.Builder
+	tb.WriteString("# Commander card lookup\n\n" + intro + "\n\n## How to use this site\n\n")
+	for i, note := range notes {
+		fmt.Fprintf(&tb, "%d. %s\n", i+1, note)
+	}
+	tb.WriteString("\n## Files\n\n")
+	for _, f := range files {
+		if f != "llms.txt" {
+			tb.WriteString("- " + f + "\n")
+		}
+	}
+	tb.WriteString("\n" + footer + "\n")
+	write("llms.txt", tb.String())
+
+	var hb strings.Builder
+	hb.WriteString("<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">" +
+		"<title>Commander card lookup</title></head>\n<body>\n<h1>Commander card lookup</h1>\n")
+	hb.WriteString("<p>" + html.EscapeString(intro) + "</p>\n<h2>How to use this site</h2>\n<ol>\n")
+	for _, note := range notes {
+		hb.WriteString("<li>" + html.EscapeString(note) + "</li>\n")
+	}
+	hb.WriteString("</ol>\n<h2>Files</h2>\n<ul>\n")
+	for _, f := range files {
+		fmt.Fprintf(&hb, "<li><a href=\"%s\">%s</a></li>\n", html.EscapeString(f), html.EscapeString(f))
+	}
+	hb.WriteString("</ul>\n")
 	if !full {
-		var lb strings.Builder
-		lb.WriteString("<h2>Prototype cards</h2>\n<ul>\n")
+		hb.WriteString("<h2>Prototype cards</h2>\n<ul>\n")
 		for _, n := range names {
-			fmt.Fprintf(&lb, "<li>%s: <a href=\"cards/%s.txt\">cards/%s.txt</a></li>\n",
+			fmt.Fprintf(&hb, "<li>%s: <a href=\"cards/%s.txt\">cards/%s.txt</a></li>\n",
 				html.EscapeString(n[0]), n[1], n[1])
 		}
-		lb.WriteString("</ul>\n")
-		links = lb.String()
+		hb.WriteString("</ul>\n")
 	}
-	write("index.html", "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"+
-		"<title>Commander card lookup</title></head>\n<body>\n<h1>Commander card lookup</h1>\n"+
-		fmt.Sprintf("<p>Static card data for deck reviews. Mode: %s. Cards: %d. Built %s from MTGJSON %s.</p>\n",
-			info.Mode, info.Cards, info.BuiltAt, html.EscapeString(info.MTGJSONVersion))+
-		"<p>One card per page at <code>cards/&lt;slug&gt;.txt</code>. Rulings, when a card has any, are at "+
-		"<code>cards/&lt;slug&gt;.rulings.txt</code>.</p>\n"+
-		"<p>To find a card: build the slug from the name first, and use names.txt only if that page is missing. "+
-		"Slug rule: lowercase the name, drop accents and apostrophes, turn every other run of "+
-		"non-alphanumeric characters into one hyphen. Example: <code>Y'shtola, Night's Blessed</code> "+
-		"becomes <code>yshtola-nights-blessed</code>, and <code>Wear // Tear</code> or <code>Wear/Tear</code> "+
-		"becomes <code>wear-tear</code>. A face name has its own page unless a different card already owns that slug. "+
-		"The few names that would share a slug are listed under renamed_slugs in meta.json.</p>\n"+
-		"<p>Read these pages as raw text. A tool that summarises pages can reword rules text, "+
-		"so treat anything it reports as unverified.</p>\n"+
-		"<ul>\n<li><a href=\"game-changers.txt\">game-changers.txt</a></li>\n"+
-		"<li><a href=\"names.txt\">names.txt</a> (name to slug)</li>\n"+
-		"<li><a href=\"meta.json\">meta.json</a></li>\n"+
-		"<li><a href=\"cards.json.gz\">cards.json.gz</a></li>\n</ul>\n"+
-		links+"<p>"+html.EscapeString(footer)+"</p>\n</body></html>\n")
+	hb.WriteString("<p>" + html.EscapeString(footer) + "</p>\n</body></html>\n")
+	write("index.html", hb.String())
 
 	fmt.Println(string(infoJSON))
 }
