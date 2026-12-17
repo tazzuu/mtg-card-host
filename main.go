@@ -2,13 +2,23 @@
 //
 // Output goes to ./site
 //
-//	cards/<slug>.txt    plain-text card page (one per card, one per face name)
-//	cards/<slug>.html   same text wrapped in minimal HTML
-//	game-changers.txt   current Commander Game Changers
-//	names.txt           "<name><TAB><slug>" for every page
-//	cards.json.gz       slimmed data for scripts
-//	meta.json           build date and MTGJSON version
-//	index.html          landing page
+//	cards/<slug>.txt           plain-text card page, exactly one card per page
+//	cards/<slug>.rulings.txt   that card's rulings (only when it has any)
+//	game-changers.txt          current Commander Game Changers
+//	names.txt                  "<name><TAB><slug>" for every page
+//	cards.json.gz              slimmed data for scripts
+//	meta.json                  build date, MTGJSON version, build counts
+//	index.html                 landing page
+//
+// Page rules
+//
+//   - A card's own name always owns its slug.
+//   - Two different names with the same slug: the Commander-legal one keeps
+//     the slug, the others get -2, -3 (listed in meta.json and names.txt).
+//   - A face name gets a page only when no card owns that slug. If several
+//     cards share the face name, the page just points to each of them.
+//   - Reversible printings ("X // X") are skipped when every face already
+//     has its own card entry.
 //
 // Environment
 //
@@ -140,15 +150,20 @@ type slimCard struct {
 }
 
 type buildInfo struct {
-	BuiltAt        string   `json:"built_at"`
-	Mode           string   `json:"mode"`
-	Cards          int      `json:"cards"`
-	Pages          int      `json:"pages"`
-	GameChangers   int      `json:"game_changers"`
-	MTGJSONVersion string   `json:"mtgjson_version"`
-	MTGJSONDate    string   `json:"mtgjson_date"`
-	Source         string   `json:"source"`
-	Missing        []string `json:"missing"`
+	BuiltAt           string            `json:"built_at"`
+	Mode              string            `json:"mode"`
+	Cards             int               `json:"cards"`
+	Pages             int               `json:"pages"`
+	Names             int               `json:"names"`
+	RulingsPages      int               `json:"rulings_pages"`
+	GameChangers      int               `json:"game_changers"`
+	SkippedReversible int               `json:"skipped_reversible"`
+	RenamedSlugs      map[string]string `json:"renamed_slugs"`
+	SharedFacePages   []string          `json:"shared_face_pages"`
+	MTGJSONVersion    string            `json:"mtgjson_version"`
+	MTGJSONDate       string            `json:"mtgjson_date"`
+	Source            string            `json:"source"`
+	Missing           []string          `json:"missing"`
 }
 
 func loadAtomic() (*atomic, error) {
@@ -298,7 +313,9 @@ func yesNo(b bool) string {
 	return "No"
 }
 
-func renderCard(name string, faces []face, footer string) string {
+// renderCard writes the card page. Rulings live in their own file, so the
+// page only says how many there are and where to find them.
+func renderCard(name string, faces []face, rulingsNote, footer string) string {
 	s := summarize(faces)
 	lines := []string{
 		"Name: " + name,
@@ -334,31 +351,62 @@ func renderCard(name string, faces []face, footer string) string {
 		}
 		lines = append(lines, "Oracle text:", orDefault(ff.Text, "(no rules text)"))
 	}
+	lines = append(lines, "")
+	if rulingsNote != "" {
+		lines = append(lines, rulingsNote)
+	}
+	lines = append(lines, footer)
+	return strings.Join(lines, "\n") + "\n"
+}
 
-	seen := map[ruling]bool{}
-	var rulings []ruling
+// collectRulings keeps one copy of each ruling text, with its newest date.
+func collectRulings(faces []face) []ruling {
+	newest := map[string]string{}
 	for _, f := range faces {
 		for _, r := range f.Rulings {
-			if !seen[r] {
-				seen[r] = true
-				rulings = append(rulings, r)
+			text := strings.TrimSpace(r.Text)
+			if text == "" {
+				continue
+			}
+			if d, ok := newest[text]; !ok || r.Date > d {
+				newest[text] = r.Date
 			}
 		}
 	}
-	sort.Slice(rulings, func(i, j int) bool {
-		if rulings[i].Date != rulings[j].Date {
-			return rulings[i].Date < rulings[j].Date
+	out := make([]ruling, 0, len(newest))
+	for text, date := range newest {
+		out = append(out, ruling{Date: date, Text: text})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Date != out[j].Date {
+			return out[i].Date < out[j].Date
 		}
-		return rulings[i].Text < rulings[j].Text
+		return out[i].Text < out[j].Text
 	})
-	if len(rulings) > 0 {
-		lines = append(lines, "", "Rulings:")
-		for _, r := range rulings {
-			lines = append(lines, "- "+r.Date+": "+r.Text)
-		}
+	return out
+}
+
+func renderRulings(name string, rulings []ruling, footer string) string {
+	lines := []string{fmt.Sprintf("Rulings for: %s (%d)", name, len(rulings)), ""}
+	for _, r := range rulings {
+		lines = append(lines, "- "+r.Date+": "+r.Text)
 	}
 	lines = append(lines, "", footer)
 	return strings.Join(lines, "\n") + "\n"
+}
+
+// facesHaveOwnCards reports whether every face of a card is also a card in
+// its own right, which is the case for reversible printings like "X // X".
+func facesHaveOwnCards(faces []face, data map[string][]face) bool {
+	for _, f := range faces {
+		if f.FaceName == "" {
+			return false
+		}
+		if _, ok := data[f.FaceName]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func sortedKeys(m map[string][]face) []string {
@@ -412,10 +460,9 @@ func fail(err error) {
 	os.Exit(1)
 }
 
-type pageEntry struct {
-	prio int
-	name string
-	text string
+type sharedFace struct {
+	faceNames map[string]bool
+	cards     []string
 }
 
 func main() {
@@ -436,66 +483,161 @@ func main() {
 		fmt.Println("WARNING: prototype card not found in MTGJSON:", name)
 	}
 
-	// slug -> card name -> page; face names alias the whole card.
-	pages := map[string]map[string]pageEntry{}
-	nameSet := map[[2]string]bool{}
-	var slimCards []slimCard
+	// 1. Decide which cards get a page. Reversible printings whose faces are
+	// all cards in their own right add nothing, so they are skipped.
+	var kept []string
+	skippedReversible := 0
 	for _, name := range sortedKeys(selected) {
-		faces := append([]face(nil), selected[name]...)
+		faces := selected[name]
 		if len(faces) == 0 {
 			continue
 		}
-		sort.SliceStable(faces, func(i, j int) bool { return faces[i].Side < faces[j].Side })
-		text := renderCard(name, faces, footer)
-		slug := slugify(name)
-		if pages[slug] == nil {
-			pages[slug] = map[string]pageEntry{}
+		if faces[0].Layout == "reversible_card" && facesHaveOwnCards(faces, raw.Data) {
+			skippedReversible++
+			continue
 		}
-		pages[slug][name] = pageEntry{0, name, text}
+		kept = append(kept, name)
+	}
+	if len(kept) == 0 {
+		fail(fmt.Errorf("no cards left after filtering; nothing to build"))
+	}
+
+	// 2. Give every card its own slug. When names collide, the Commander-legal
+	// card keeps the plain slug and the rest get a numeric suffix.
+	legal := func(name string) bool { return selected[name][0].Legalities["commander"] != "" }
+	groups := map[string][]string{}
+	for _, name := range kept {
+		base := slugify(name)
+		groups[base] = append(groups[base], name)
+	}
+	bases := make([]string, 0, len(groups))
+	for base := range groups {
+		bases = append(bases, base)
+	}
+	sort.Strings(bases)
+	ownSlug := map[string]string{}
+	slugOwner := map[string]string{}
+	for _, base := range bases {
+		members := groups[base]
+		sort.SliceStable(members, func(i, j int) bool {
+			li, lj := legal(members[i]), legal(members[j])
+			if li != lj {
+				return li
+			}
+			return members[i] < members[j]
+		})
+		ownSlug[members[0]] = base
+		slugOwner[base] = members[0]
+	}
+	renamed := map[string]string{}
+	for _, base := range bases {
+		for _, name := range groups[base][1:] {
+			for n := 2; ; n++ {
+				candidate := base + "-" + strconv.Itoa(n)
+				if _, taken := slugOwner[candidate]; !taken {
+					ownSlug[name] = candidate
+					slugOwner[candidate] = name
+					renamed[name] = candidate
+					break
+				}
+			}
+		}
+	}
+
+	// 3. Face names get a page only where no card owns that slug. The check
+	// uses every name in the data, so prototype builds behave like full ones.
+	nameSlugs := map[string]bool{}
+	for key := range raw.Data {
+		nameSlugs[slugify(key)] = true
+	}
+	shared := map[string]*sharedFace{}
+	for _, name := range kept {
+		faces := selected[name]
+		if faces[0].Layout == "reversible_card" {
+			continue
+		}
+		counted := map[string]bool{}
+		for _, f := range faces {
+			if f.FaceName == "" {
+				continue
+			}
+			alias := slugify(f.FaceName)
+			if alias == ownSlug[name] {
+				continue
+			}
+			if _, taken := slugOwner[alias]; taken || nameSlugs[alias] {
+				continue
+			}
+			if shared[alias] == nil {
+				shared[alias] = &sharedFace{faceNames: map[string]bool{}}
+			}
+			shared[alias].faceNames[f.FaceName] = true
+			if !counted[alias] {
+				counted[alias] = true
+				shared[alias].cards = append(shared[alias].cards, name)
+			}
+		}
+	}
+
+	// 4. Write the pages.
+	if err := os.MkdirAll(filepath.Join(outDir, "cards"), 0o755); err != nil {
+		fail(err)
+	}
+	cardText := map[string]string{}
+	nameSet := map[[2]string]bool{}
+	var slimCards []slimCard
+	rulingsPages := 0
+	for _, name := range kept {
+		faces := append([]face(nil), selected[name]...)
+		sort.SliceStable(faces, func(i, j int) bool { return faces[i].Side < faces[j].Side })
+		slug := ownSlug[name]
+		rulings := collectRulings(faces)
+		note := ""
+		if len(rulings) > 0 {
+			note = fmt.Sprintf("Rulings: %d, in cards/%s.rulings.txt", len(rulings), slug)
+			write("cards/"+slug+".rulings.txt", renderRulings(name, rulings, footer))
+			rulingsPages++
+		}
+		text := renderCard(name, faces, note, footer)
+		cardText[name] = text
+		write("cards/"+slug+".txt", text)
 		nameSet[[2]string{name, slug}] = true
 
 		sc := slimCard{Name: name, Slug: slug, summary: summarize(faces)}
 		for _, f := range faces {
 			sc.Faces = append(sc.Faces, slim(f))
-			if f.FaceName == "" || slugify(f.FaceName) == slug {
-				continue
-			}
-			alias := slugify(f.FaceName)
-			if pages[alias] == nil {
-				pages[alias] = map[string]pageEntry{}
-			}
-			if _, ok := pages[alias][name]; !ok {
-				pages[alias][name] = pageEntry{1, name, text}
-			}
-			nameSet[[2]string{f.FaceName, alias}] = true
 		}
 		slimCards = append(slimCards, sc)
 	}
 
-	if err := os.MkdirAll(filepath.Join(outDir, "cards"), 0o755); err != nil {
-		fail(err)
+	aliases := make([]string, 0, len(shared))
+	for alias := range shared {
+		aliases = append(aliases, alias)
 	}
-	for slug, entries := range pages {
-		ordered := make([]pageEntry, 0, len(entries))
-		for _, e := range entries {
-			ordered = append(ordered, e)
+	sort.Strings(aliases)
+	sharedFacePages := []string{}
+	for _, alias := range aliases {
+		sf := shared[alias]
+		faceNames := make([]string, 0, len(sf.faceNames))
+		for fn := range sf.faceNames {
+			faceNames = append(faceNames, fn)
+			nameSet[[2]string{fn, alias}] = true
 		}
-		sort.Slice(ordered, func(i, j int) bool {
-			if ordered[i].prio != ordered[j].prio {
-				return ordered[i].prio < ordered[j].prio
-			}
-			return ordered[i].name < ordered[j].name
-		})
-		texts := make([]string, len(ordered))
-		for i, e := range ordered {
-			texts[i] = e.text
+		sort.Strings(faceNames)
+		if len(sf.cards) == 1 {
+			write("cards/"+alias+".txt", cardText[sf.cards[0]])
+			continue
 		}
-		body := strings.Join(texts, "\n==========\n\n")
-		write("cards/"+slug+".txt", body)
-		write("cards/"+slug+".html",
-			"<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>"+
-				html.EscapeString(ordered[0].name)+"</title></head>\n<body><pre>"+
-				html.EscapeString(body)+"</pre></body></html>\n")
+		lines := []string{
+			"Name: " + strings.Join(faceNames, " / "),
+			"This name is a face of more than one card. Open the page for the card you mean:",
+		}
+		for _, card := range sf.cards {
+			lines = append(lines, fmt.Sprintf("- %s: cards/%s.txt", card, ownSlug[card]))
+		}
+		lines = append(lines, "", footer)
+		write("cards/"+alias+".txt", strings.Join(lines, "\n")+"\n")
+		sharedFacePages = append(sharedFacePages, alias)
 	}
 
 	names := make([][2]string, 0, len(nameSet))
@@ -506,6 +648,9 @@ func main() {
 		a, b := strings.ToLower(names[i][0]), strings.ToLower(names[j][0])
 		if a != b {
 			return a < b
+		}
+		if names[i][0] != names[j][0] {
+			return names[i][0] < names[j][0]
 		}
 		return names[i][1] < names[j][1]
 	})
@@ -518,7 +663,11 @@ func main() {
 	// The Game Changer list always comes from the full data set.
 	var changers []string
 	for _, key := range sortedKeys(raw.Data) {
-		for _, f := range raw.Data[key] {
+		faces := raw.Data[key]
+		if len(faces) > 0 && faces[0].Layout == "reversible_card" && facesHaveOwnCards(faces, raw.Data) {
+			continue
+		}
+		for _, f := range faces {
 			if f.IsGameChanger {
 				changers = append(changers, key)
 				break
@@ -541,15 +690,20 @@ func main() {
 	write("cards.json.gz", zb.String())
 
 	info := buildInfo{
-		BuiltAt:        time.Now().UTC().Format("2006-01-02T15:04:05Z"),
-		Mode:           map[bool]string{true: "full", false: "prototype"}[full],
-		Cards:          len(selected),
-		Pages:          len(pages),
-		GameChangers:   len(changers),
-		MTGJSONVersion: raw.Meta.Version,
-		MTGJSONDate:    raw.Meta.Date,
-		Source:         sourceURL,
-		Missing:        missing,
+		BuiltAt:           time.Now().UTC().Format("2006-01-02T15:04:05Z"),
+		Mode:              map[bool]string{true: "full", false: "prototype"}[full],
+		Cards:             len(kept),
+		Pages:             len(kept) + len(shared),
+		Names:             len(names),
+		RulingsPages:      rulingsPages,
+		GameChangers:      len(changers),
+		SkippedReversible: skippedReversible,
+		RenamedSlugs:      renamed,
+		SharedFacePages:   sharedFacePages,
+		MTGJSONVersion:    raw.Meta.Version,
+		MTGJSONDate:       raw.Meta.Date,
+		Source:            sourceURL,
+		Missing:           missing,
 	}
 	infoJSON, _ := json.MarshalIndent(info, "", "  ")
 	write("meta.json", string(infoJSON)+"\n")
@@ -559,9 +713,8 @@ func main() {
 		var lb strings.Builder
 		lb.WriteString("<h2>Prototype cards</h2>\n<ul>\n")
 		for _, n := range names {
-			fmt.Fprintf(&lb, "<li>%s: <a href=\"cards/%s.txt\">cards/%s.txt</a> | "+
-				"<a href=\"cards/%s.html\">cards/%s.html</a></li>\n",
-				html.EscapeString(n[0]), n[1], n[1], n[1], n[1])
+			fmt.Fprintf(&lb, "<li>%s: <a href=\"cards/%s.txt\">cards/%s.txt</a></li>\n",
+				html.EscapeString(n[0]), n[1], n[1])
 		}
 		lb.WriteString("</ul>\n")
 		links = lb.String()
@@ -570,11 +723,16 @@ func main() {
 		"<title>Commander card lookup</title></head>\n<body>\n<h1>Commander card lookup</h1>\n"+
 		fmt.Sprintf("<p>Static card data for deck reviews. Mode: %s. Cards: %d. Built %s from MTGJSON %s.</p>\n",
 			info.Mode, info.Cards, info.BuiltAt, html.EscapeString(info.MTGJSONVersion))+
-		"<p>One page per card at <code>cards/&lt;slug&gt;.txt</code> (or <code>.html</code>). "+
+		"<p>One card per page at <code>cards/&lt;slug&gt;.txt</code>. Rulings, when a card has any, are at "+
+		"<code>cards/&lt;slug&gt;.rulings.txt</code>.</p>\n"+
+		"<p>To find a card: build the slug from the name first, and use names.txt only if that page is missing. "+
 		"Slug rule: lowercase the name, drop accents and apostrophes, turn every other run of "+
 		"non-alphanumeric characters into one hyphen. Example: <code>Y'shtola, Night's Blessed</code> "+
-		"becomes <code>yshtola-nights-blessed</code>. Each face of a multi-face card also has its own page. "+
-		"names.txt is the authoritative name-to-slug map.</p>\n"+
+		"becomes <code>yshtola-nights-blessed</code>, and <code>Wear // Tear</code> or <code>Wear/Tear</code> "+
+		"becomes <code>wear-tear</code>. A face name has its own page unless a different card already owns that slug. "+
+		"The few names that would share a slug are listed under renamed_slugs in meta.json.</p>\n"+
+		"<p>Read these pages as raw text. A tool that summarises pages can reword rules text, "+
+		"so treat anything it reports as unverified.</p>\n"+
 		"<ul>\n<li><a href=\"game-changers.txt\">game-changers.txt</a></li>\n"+
 		"<li><a href=\"names.txt\">names.txt</a> (name to slug)</li>\n"+
 		"<li><a href=\"meta.json\">meta.json</a></li>\n"+
