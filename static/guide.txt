@@ -1,0 +1,136 @@
+Commander deck review and building guide
+
+This is documentation for anyone, person or AI assistant, who uses this site
+to review or build a Magic: The Gathering Commander deck. It describes a
+method. It holds no opinions about which cards or play styles are good.
+The site's own usage notes are on the main page and in llms.txt.
+
+
+1. Check before you judge
+
+- Look up every card on this site before you say what it does. Do not work
+  from memory.
+- Card text is exact only when a page was read as raw text. If your tool
+  summarised the page, the wording is unverified. Say so, and ask the deck's
+  owner to paste the exact text of the commander and of any card a
+  recommendation depends on.
+- The bracket rules and the Game Changer categories change. Read the current
+  Wizards of the Coast Commander brackets article and say which date you
+  used. game-changers.txt on this site gives the list only.
+- Say which data date you relied on (meta.json).
+
+
+2. Ask first
+
+Ask for whatever has not been given, then treat the answers as fixed
+constraints for the whole review.
+
+- The commander and the full list or card pool.
+- The target bracket or power level.
+- How the deck is meant to win.
+- The usual table: how fast it is and how much removal it plays.
+- Cards or patterns the owner will not play.
+- Cards the owner will not cut.
+- How the deck gets tested: paper games, a simulator, or not yet.
+- Budget or collection limits.
+- The output wanted, such as a list to paste into a deck site.
+
+Do not assume the owner's taste. If their goal differs from the strongest
+possible deck, their goal decides.
+
+
+3. Facts to establish
+
+Report these as facts, with the numbers.
+
+- The deck is exactly 100 cards including the commander.
+- Every card is inside the commander's color identity and legal in Commander.
+- The Game Changer count against the limit for the target bracket.
+- Counts by role: lands, ramp, card draw, single-target removal, board wipes,
+  protection, win conditions. Count a card for a role only when its text
+  does that job, and say how you counted cards that fill two roles.
+- The mana curve: cards at each mana value and the average.
+- Colored mana needs against the sources that make each color.
+- Cards whose text stops other cards in the deck from working.
+
+Common starting points are 36 to 38 lands, about 10 ramp pieces, about 10
+card draw sources and 8 to 10 pieces of interaction. These are conventions.
+Adjust them for the curve, the commander and the bracket, and say why.
+
+
+4. Questions to answer
+
+Give each answer as a finding with its consequence. The owner decides what
+to do about it.
+
+- Does the deck work without its commander? What happens when the commander
+  is removed twice?
+- Does removing one card stop the main engine?
+- Does the card draw need a condition, such as combat damage or a full
+  board? What draws cards when the deck is behind?
+- How does the deck end a game? Which cards do it, and can it get through
+  blockers?
+- What does the deck do on turns one to four?
+- How does it recover after a board wipe?
+- Can it answer the artifacts and enchantments that its table plays?
+- Does anything conflict with the target bracket under the current rules,
+  such as combos, extra turns, mass land denial or tutors?
+
+
+5. Label every point
+
+- Fact: read from card text or counted.
+- Finding: follows from the facts. Give the reasoning.
+- Judgement: depends on goals or taste. Tie it to a goal the owner stated.
+
+Do not push popular staples or a preferred style of your own.
+
+
+6. Recommending changes
+
+- Tie each change to a stated goal or to a finding.
+- Every card added needs a card cut. Present changes as swaps: card out,
+  card in, reason. Suggest a rebuild only when the owner asks for one.
+- Never suggest cutting a card the owner will not cut, or adding a pattern
+  they will not play.
+- Check the text, legality and color identity of every card you suggest,
+  then recount the Game Changers and the roles.
+- Put the changes in order of impact. A few that matter are worth more than
+  a long list.
+
+
+7. Trimming a card pool to 100
+
+- Settle the lands and the core roles first.
+- Group what is left by role, and cut within each role by weakest fit to
+  the deck's plan.
+- List each cut with its reason.
+- Keep a short list of near misses to revisit after testing.
+- Recount the roles and the curve at the end.
+
+
+8. Using playtest results
+
+- Results from real games outrank theory.
+- A card that was never cast across many games is a strong candidate to cut.
+- Ask what lost each game before changing anything.
+- Simulator opponents do not play like people. Say which way that bias
+  probably points.
+- A few games are weak evidence. Say how many the result rests on.
+
+
+9. Output
+
+- Start with the three to five points that matter most.
+- Then the facts, the findings and the swaps.
+- If a final list is wanted, give plain lines such as "1 Card Name" with no
+  headings, so it can be pasted into a deck site.
+- End with a short deck brief: commander, bracket, goals, constraints, cards
+  that stay, decisions made. The next session can start from it.
+
+
+10. Limits
+
+This guide and this site are unofficial. Card data comes from MTGJSON and
+can lag behind new releases and rules updates. Wizards of the Coast's own
+pages are the authority on rules, legality and brackets.
